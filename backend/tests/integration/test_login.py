@@ -5,18 +5,18 @@ Spec reference: docs/specs/auth-b2.md §5 and openapi.json.
 
 from __future__ import annotations
 
-import typing
+from collections.abc import Callable
 
 import httpx
 import pytest
+import redis.asyncio
 
 CORS_ORIGIN = "http://localhost:3000"
 
 
-@pytest.mark.asyncio
 async def test_login_success_and_headers(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    '200 | none | data: access_token, refresh_token, token_type = bearer, expires_in = 900. Headers Cache-Control: no-store, Pragma: no-cache. The failure counter for the email is cleared.'
+    """Spec: docs/specs/auth-b2.md §5.
+    Successful login returns 200 with tokens and no-store / no-cache headers.
     """
     email = "login_success@example.com"
     password = "CorrectPassword123!"
@@ -50,10 +50,9 @@ async def test_login_success_and_headers(client: httpx.AsyncClient) -> None:
     assert data["expires_in"] == 900
 
 
-@pytest.mark.asyncio
 async def test_login_case_insensitivity(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    'Email is case-insensitive.'
+    """Spec: docs/specs/auth-b2.md §5.
+    Login email lookup is case-insensitive.
     """
     reg_email = "CaseTestUser@Example.Com"
     password = "Password123!"
@@ -80,14 +79,11 @@ async def test_login_case_insensitivity(client: httpx.AsyncClient) -> None:
     assert res_upper.json()["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_login_invalid_credentials_identical_body_anti_enumeration(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    '401 | INVALID_CREDENTIALS | Wrong password or unknown email. The two cases return identical status and body.'
-    and §1:
-    'Messages are not part of the contract, except that two responses documented as identical must have identical bodies.'
+    """Spec: docs/specs/auth-b2.md §1, §5.
+    Wrong password and unknown email return identical 401 INVALID_CREDENTIALS bodies.
     """
     registered_email = "known_identity@example.com"
     correct_password = "ActualPassword123!"
@@ -130,16 +126,13 @@ async def test_login_invalid_credentials_identical_body_anti_enumeration(
         ({"email": "user@example.com", "password": "p" * 129}, "password"),  # > 128 chars
     ],
 )
-@pytest.mark.asyncio
 async def test_login_validation_errors(
     client: httpx.AsyncClient,
     payload: dict[str, str],
     expected_field: str,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    '422 | VALIDATION_ERROR | Bound or format violation.'
-    and §1:
-    'Validation failures: 422, VALIDATION_ERROR, field names the first failing field.'
+    """Spec: docs/specs/auth-b2.md §1, §5.
+    Validation errors return 422 VALIDATION_ERROR naming the first failing field.
     """
     res = await client.post("/api/v1/auth/login", json=payload)
     assert res.status_code == 422
@@ -151,14 +144,11 @@ async def test_login_validation_errors(
     assert isinstance(body["error"]["message"], str)
 
 
-@pytest.mark.asyncio
 async def test_login_per_ip_rate_limit(
-    make_client: typing.Callable[[str], httpx.AsyncClient],
+    make_client: Callable[[str], httpx.AsyncClient],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §2:
-    'Per-IP limit, login: 5 requests per 60 s'
-    and §5:
-    '429 | RATE_LIMIT_EXCEEDED | Per-IP limit; Retry-After present.'
+    """Spec: docs/specs/auth-b2.md §2, §5.
+    Exceeding per-IP login rate limit returns 429 with Retry-After header.
     """
     ip1 = "192.0.2.120"
     ip2 = "192.0.2.121"
@@ -192,17 +182,12 @@ async def test_login_per_ip_rate_limit(
         assert other.status_code == 401
 
 
-@pytest.mark.asyncio
 async def test_login_account_lockout_known_email(
     client: httpx.AsyncClient,
-    redis_rl_client: typing.Any,
+    redis_rl_client: redis.asyncio.Redis,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    'Lockout rules:
-    - Every login attempt for a normalized email counts toward a fixed window that starts with the first attempt and lasts 900 seconds. The window is not extended by later attempts.
-    - Attempts 1 to 10 in a window are evaluated normally. A wrong password returns 401.
-    - Attempt 11 and later in the same window return 429 ACCOUNT_LOCKED before any password check, even when the password is correct. Retry-After equals the remaining time of the window.
-    - Tests may flush the rate-limit Redis database between requests to exercise the lockout.'
+    """Spec: docs/specs/auth-b2.md §5.
+    10 failed attempts trigger 429 ACCOUNT_LOCKED on attempt 11 and later.
     """
     target_email = "lockout_target@example.com"
     correct_password = "TargetPassword123!"
@@ -248,13 +233,12 @@ async def test_login_account_lockout_known_email(
     assert correct_locked_res.json()["error"]["code"] == "ACCOUNT_LOCKED"
 
 
-@pytest.mark.asyncio
 async def test_login_account_lockout_unknown_email_identical(
     client: httpx.AsyncClient,
-    redis_rl_client: typing.Any,
+    redis_rl_client: redis.asyncio.Redis,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    'Unknown emails are counted and locked exactly like known ones. A locked response must not reveal whether the account exists.'
+    """Spec: docs/specs/auth-b2.md §5.
+    Unknown emails lock out identically to prevent account enumeration.
     """
     unknown_target = "ghost_unknown_user@example.com"
 
@@ -282,13 +266,12 @@ async def test_login_account_lockout_unknown_email_identical(
     assert 1 <= int(locked_res.headers["retry-after"]) <= 900
 
 
-@pytest.mark.asyncio
 async def test_login_successful_login_clears_counter(
     client: httpx.AsyncClient,
-    redis_rl_client: typing.Any,
+    redis_rl_client: redis.asyncio.Redis,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §5:
-    'A successful login clears the counter.'
+    """Spec: docs/specs/auth-b2.md §5.
+    A successful login clears the failed attempt counter for the email.
     """
     email = "reset_counter@example.com"
     password = "SafePassword123!"
@@ -335,10 +318,9 @@ async def test_login_successful_login_clears_counter(
     assert locked.json()["error"]["code"] == "ACCOUNT_LOCKED"
 
 
-@pytest.mark.asyncio
 async def test_login_cors_on_error(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §9:
-    'With an Origin listed in the CORS settings, error responses also carry Access-Control-Allow-Origin.'
+    """Spec: docs/specs/auth-b2.md §9.
+    Error responses include Access-Control-Allow-Origin for allowed CORS origin.
     """
     res = await client.post(
         "/api/v1/auth/login",

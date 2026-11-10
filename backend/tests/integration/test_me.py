@@ -5,7 +5,7 @@ Spec reference: docs/specs/auth-b2.md §8 and openapi.json.
 
 from __future__ import annotations
 
-import typing
+from collections.abc import Callable
 from uuid import UUID, uuid4
 
 import httpx
@@ -14,10 +14,9 @@ import pytest
 CORS_ORIGIN = "http://localhost:3000"
 
 
-@pytest.mark.asyncio
 async def test_me_success(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §8:
-    '200 | none | data: the same user object as registration.'
+    """Spec: docs/specs/auth-b2.md §8.
+    Authenticated GET /me returns 200 with user profile matching registration.
     """
     email = "me_user@example.com"
     password = "ValidPassword123!"
@@ -66,15 +65,12 @@ async def test_me_success(client: httpx.AsyncClient) -> None:
         "Token some-random-token",  # Other scheme
     ],
 )
-@pytest.mark.asyncio
 async def test_me_unauthorized_header_formats(
     client: httpx.AsyncClient,
     auth_header: str | None,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §8:
-    '401 | UNAUTHORIZED | Header missing, empty, or not a Bearer scheme; or the user no longer exists.'
-    and:
-    'Every 401 from this endpoint carries a WWW-Authenticate header that starts with Bearer.'
+    """Spec: docs/specs/auth-b2.md §8.
+    Missing, invalid, or non-Bearer authorization header returns 401 UNAUTHORIZED.
     """
     headers = {}
     if auth_header is not None:
@@ -91,16 +87,13 @@ async def test_me_unauthorized_header_formats(
     assert body["error"]["code"] == "UNAUTHORIZED"
 
 
-@pytest.mark.asyncio
 async def test_me_token_invalid_cases(
     client: httpx.AsyncClient,
-    make_access_token: typing.Callable[..., str],
-    make_refresh_token: typing.Callable[..., str],
+    make_access_token: Callable[..., str],
+    make_refresh_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §8:
-    '401 | TOKEN_INVALID | Tampered token, or a refresh token used as an access token.'
-    and:
-    'Every 401 from this endpoint carries a WWW-Authenticate header that starts with Bearer.'
+    """Spec: docs/specs/auth-b2.md §8.
+    Tampered, unparseable, refresh token, or non-UUID sub returns 401 TOKEN_INVALID.
     """
     # 1. Unparseable token
     res_bad = await client.get(
@@ -142,15 +135,12 @@ async def test_me_token_invalid_cases(
     assert res_sub.json()["error"]["code"] == "TOKEN_INVALID"
 
 
-@pytest.mark.asyncio
 async def test_me_token_expired(
     client: httpx.AsyncClient,
-    make_access_token: typing.Callable[..., str],
+    make_access_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §8:
-    '401 | TOKEN_EXPIRED | Correctly signed access token past its exp.'
-    and:
-    'Every 401 from this endpoint carries a WWW-Authenticate header that starts with Bearer.'
+    """Spec: docs/specs/auth-b2.md §8.
+    Expired access token returns 401 TOKEN_EXPIRED with WWW-Authenticate header.
     """
     expired_tok = make_access_token(exp_delta=-3600)
 
@@ -164,15 +154,12 @@ async def test_me_token_expired(
     assert res.json()["error"]["code"] == "TOKEN_EXPIRED"
 
 
-@pytest.mark.asyncio
 async def test_me_user_no_longer_exists(
     client: httpx.AsyncClient,
-    make_access_token: typing.Callable[..., str],
+    make_access_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §8:
-    '401 | UNAUTHORIZED | Header missing, empty, or not a Bearer scheme; or the user no longer exists.'
-    and:
-    'Every 401 from this endpoint carries a WWW-Authenticate header that starts with Bearer.'
+    """Spec: docs/specs/auth-b2.md §8.
+    Valid token for deleted user returns 401 UNAUTHORIZED with WWW-Authenticate.
     """
     ghost_user_id = str(uuid4())
     ghost_tok = make_access_token(sub=ghost_user_id)
@@ -187,10 +174,9 @@ async def test_me_user_no_longer_exists(
     assert res.json()["error"]["code"] == "UNAUTHORIZED"
 
 
-@pytest.mark.asyncio
 async def test_me_stateless_access_token_survives_logout(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §3:
-    'Access tokens are stateless. Logout and revocation do not invalidate an access token before its exp.'
+    """Spec: docs/specs/auth-b2.md §3.
+    Access tokens are stateless and remain valid on /me until exp after logout.
     """
     email = "stateless_token@example.com"
     password = "ValidPassword123!"
@@ -220,13 +206,12 @@ async def test_me_stateless_access_token_survives_logout(client: httpx.AsyncClie
     assert me_res.json()["data"]["email"] == email
 
 
-@pytest.mark.asyncio
 async def test_me_cors_headers_on_success_and_error(
     client: httpx.AsyncClient,
-    make_access_token: typing.Callable[..., str],
+    make_access_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §9:
-    'With an Origin listed in the CORS settings, error responses also carry Access-Control-Allow-Origin.'
+    """Spec: docs/specs/auth-b2.md §9.
+    Success and error responses include Access-Control-Allow-Origin for CORS origin.
     """
     # 1. Error response (401)
     res_err = await client.get(

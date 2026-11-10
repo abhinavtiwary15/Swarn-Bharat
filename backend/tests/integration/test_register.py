@@ -6,7 +6,7 @@ Spec reference: docs/specs/auth-b2.md §4 and openapi.json.
 from __future__ import annotations
 
 import asyncio
-import typing
+from collections.abc import Callable
 from uuid import UUID
 
 import httpx
@@ -15,12 +15,9 @@ import pytest
 CORS_ORIGIN = "http://localhost:3000"
 
 
-@pytest.mark.asyncio
 async def test_register_success(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §4:
-    '201 | none | Created. data: id, email, full_name (trimmed), is_verified = false, oauth_provider = null, created_at. No password or hash anywhere.'
-    'Surrounding whitespace is ignored.'
-    'No tokens are issued.'
+    """Spec: docs/specs/auth-b2.md §4.
+    Successful registration returns 201 with created user data and no tokens.
     """
     payload = {
         "email": "  NewUser_01@Example.com  ",
@@ -50,12 +47,11 @@ async def test_register_success(client: httpx.AsyncClient) -> None:
     assert "refresh_token" not in data
 
 
-@pytest.mark.asyncio
 async def test_register_email_case_insensitivity_and_normalization(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §4:
-    'Email comparison is case-insensitive. A@x.com and a@x.com are the same account. The returned email is lowercase. Surrounding whitespace is ignored.'
+    """Spec: docs/specs/auth-b2.md §4.
+    Email comparison is case-insensitive and normalized to lowercase.
     """
     payload = {
         "email": "CaseNormalize_User@Domain.ORG",
@@ -67,12 +63,11 @@ async def test_register_email_case_insensitivity_and_normalization(
     assert res.json()["data"]["email"] == "casenormalize_user@domain.org"
 
 
-@pytest.mark.asyncio
 async def test_register_duplicate_email_conflict_including_case_variants(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §4:
-    '409 | EMAIL_TAKEN (field = email) | Email already registered, including case variants.'
+    """Spec: docs/specs/auth-b2.md §4.
+    Duplicate email returns 409 EMAIL_TAKEN, including case variants.
     """
     initial_payload = {
         "email": "duplicate_check@example.com",
@@ -106,10 +101,9 @@ async def test_register_duplicate_email_conflict_including_case_variants(
     assert body3["error"]["field"] == "email"
 
 
-@pytest.mark.asyncio
 async def test_register_concurrency_exactly_one_success(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §4:
-    'Concurrent registration of one email: exactly one 201, all others 409.'
+    """Spec: docs/specs/auth-b2.md §4.
+    Concurrent registration of one email yields exactly one 201 and others 409.
     """
     email = "concurrent_reg@example.com"
     tasks = [
@@ -195,16 +189,13 @@ async def test_register_concurrency_exactly_one_success(client: httpx.AsyncClien
         ),
     ],
 )
-@pytest.mark.asyncio
 async def test_register_validation_errors(
     client: httpx.AsyncClient,
     payload: dict[str, str],
     expected_field: str,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §4:
-    '422 | VALIDATION_ERROR | Any bound or format violation.'
-    and §1:
-    'Validation failures: 422, VALIDATION_ERROR, field names the first failing field.'
+    """Spec: docs/specs/auth-b2.md §1, §4.
+    Validation errors return 422 VALIDATION_ERROR naming the first failing field.
     """
     res = await client.post("/api/v1/auth/register", json=payload)
     assert res.status_code == 422
@@ -216,14 +207,11 @@ async def test_register_validation_errors(
     assert isinstance(body["error"]["message"], str)
 
 
-@pytest.mark.asyncio
 async def test_register_per_ip_rate_limit(
-    make_client: typing.Callable[[str], httpx.AsyncClient],
+    make_client: Callable[[str], httpx.AsyncClient],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §2:
-    'Per-IP limit, register: 5 requests per 60 s'
-    and §4:
-    '429 | RATE_LIMIT_EXCEEDED | Per-IP limit; Retry-After present.'
+    """Spec: docs/specs/auth-b2.md §2, §4.
+    Exceeding per-IP registration rate limit returns 429 with Retry-After header.
     """
     ip1 = "192.0.2.110"
     ip2 = "192.0.2.111"
@@ -271,10 +259,9 @@ async def test_register_per_ip_rate_limit(
         assert other_res.status_code == 201
 
 
-@pytest.mark.asyncio
 async def test_register_cors_on_error(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §9:
-    'With an Origin listed in the CORS settings, error responses also carry Access-Control-Allow-Origin.'
+    """Spec: docs/specs/auth-b2.md §9.
+    Error responses include Access-Control-Allow-Origin for allowed CORS origin.
     """
     res = await client.post(
         "/api/v1/auth/register",

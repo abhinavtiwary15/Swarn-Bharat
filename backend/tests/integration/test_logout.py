@@ -5,7 +5,7 @@ Spec reference: docs/specs/auth-b2.md §7 and openapi.json.
 
 from __future__ import annotations
 
-import typing
+from collections.abc import Callable
 
 import httpx
 import pytest
@@ -13,12 +13,9 @@ import pytest
 CORS_ORIGIN = "http://localhost:3000"
 
 
-@pytest.mark.asyncio
 async def test_logout_success_and_subsequent_refresh(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    '200 | none | data: {"status": "ok"}. The presented token\'s session is revoked.'
-    and:
-    'After logout, refreshing with that token returns 401 SESSION_REVOKED, and an already issued access token still works on /auth/me until it expires.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Logging out returns 200 and revokes the presented refresh session.
     """
     email = "logout_success@example.com"
     password = "ValidPassword123!"
@@ -57,10 +54,9 @@ async def test_logout_success_and_subsequent_refresh(client: httpx.AsyncClient) 
     assert me_res.json()["data"]["email"] == email
 
 
-@pytest.mark.asyncio
 async def test_logout_idempotency_same_token_twice(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    'Idempotent: logging out the same token twice returns 200 both times.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Logging out the same refresh token twice returns 200 both times.
     """
     email = "logout_idempotent@example.com"
     password = "ValidPassword123!"
@@ -86,13 +82,12 @@ async def test_logout_idempotency_same_token_twice(client: httpx.AsyncClient) ->
     assert res2.json()["data"] == {"status": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_logout_expired_token_returns_200(
     client: httpx.AsyncClient,
-    make_refresh_token: typing.Callable[..., str],
+    make_refresh_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    'A correctly signed but expired refresh token also returns 200.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Logging out an expired but validly signed refresh token returns 200.
     """
     expired_token = make_refresh_token(exp_delta=-3600)
 
@@ -102,12 +97,11 @@ async def test_logout_expired_token_returns_200(
     assert res.json()["data"] == {"status": "ok"}
 
 
-@pytest.mark.asyncio
 async def test_logout_only_revokes_presented_session_other_sessions_work(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    'Only the presented jti is revoked. Other sessions of the same user keep working.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Logout only revokes the presented session; other sessions continue working.
     """
     email = "multi_session@example.com"
     password = "ValidPassword123!"
@@ -149,12 +143,11 @@ async def test_logout_only_revokes_presented_session_other_sessions_work(
     assert ref_b_res.json()["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_logout_rotated_token_does_not_end_successor(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    'Presenting a token that has already been rotated away does not end its successor.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Presenting an already rotated token to logout does not revoke its successor.
     """
     email = "rotated_logout@example.com"
     password = "ValidPassword123!"
@@ -184,14 +177,13 @@ async def test_logout_rotated_token_does_not_end_successor(
     assert refresh_res.json()["success"] is True
 
 
-@pytest.mark.asyncio
 async def test_logout_token_invalid_cases(
     client: httpx.AsyncClient,
-    make_access_token: typing.Callable[..., str],
-    make_refresh_token: typing.Callable[..., str],
+    make_access_token: Callable[..., str],
+    make_refresh_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    '401 | TOKEN_INVALID | Tampered or unparseable token, or wrong token type.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Tampered, unparseable, or wrong token type returns 401 TOKEN_INVALID.
     """
     # 1. Unparseable token
     res_bad = await client.post("/api/v1/auth/logout", json={"refresh_token": "not.a.valid.jwt"})
@@ -219,13 +211,12 @@ async def test_logout_token_invalid_cases(
         {"refresh_token": "r" * 2049},  # > 2048 chars
     ],
 )
-@pytest.mark.asyncio
 async def test_logout_validation_errors(
     client: httpx.AsyncClient,
     payload: dict[str, str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §7:
-    '422 | VALIDATION_ERROR | Missing or oversized token.'
+    """Spec: docs/specs/auth-b2.md §7.
+    Missing or oversized token returns 422 VALIDATION_ERROR.
     """
     res = await client.post("/api/v1/auth/logout", json=payload)
     assert res.status_code == 422
@@ -236,14 +227,11 @@ async def test_logout_validation_errors(
     assert body["error"]["field"] == "refresh_token"
 
 
-@pytest.mark.asyncio
 async def test_logout_per_ip_rate_limit(
-    make_client: typing.Callable[[str], httpx.AsyncClient],
+    make_client: Callable[[str], httpx.AsyncClient],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §2:
-    'Per-IP limit, logout: 30 requests per 60 s'
-    and §7:
-    '429 | RATE_LIMIT_EXCEEDED | Per-IP limit; Retry-After present.'
+    """Spec: docs/specs/auth-b2.md §2, §7.
+    Exceeding per-IP logout rate limit returns 429 with Retry-After header.
     """
     ip1 = "192.0.2.140"
     ip2 = "192.0.2.141"
@@ -277,10 +265,9 @@ async def test_logout_per_ip_rate_limit(
         assert other.status_code == 401
 
 
-@pytest.mark.asyncio
 async def test_logout_cors_on_error(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §9:
-    'With an Origin listed in the CORS settings, error responses also carry Access-Control-Allow-Origin.'
+    """Spec: docs/specs/auth-b2.md §9.
+    Error responses include Access-Control-Allow-Origin for allowed CORS origin.
     """
     res = await client.post(
         "/api/v1/auth/logout",

@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import asyncio
 import typing
+from collections.abc import Callable
 from uuid import uuid4
 
 import httpx
+import jwt
 import pytest
 import sqlalchemy as sa
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -17,12 +19,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 CORS_ORIGIN = "http://localhost:3000"
 
 
-@pytest.mark.asyncio
 async def test_refresh_success_and_headers(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §6:
-    '200 | none | New token pair (same shape and headers as login). Also returned for a replay inside the grace window.'
-    and:
-    'There is no 404 on this endpoint. 401 responses carry no WWW-Authenticate header because the token travels in the body.'
+    """Spec: docs/specs/auth-b2.md §6.
+    Refreshing returns 200 with new token pair and no WWW-Authenticate header.
     """
     email = "refresh_success@example.com"
     password = "ValidPassword123!"
@@ -55,12 +54,11 @@ async def test_refresh_success_and_headers(client: httpx.AsyncClient) -> None:
     assert data["refresh_token"] != r1
 
 
-@pytest.mark.asyncio
 async def test_refresh_grace_window_replay_returns_same_successor(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §3:
-    'Grace window: presenting a refresh token again within the grace window after it was rotated succeeds and returns a refresh token carrying the same jti as the first successor. No second session is created.'
+    """Spec: docs/specs/auth-b2.md §3.
+    Replaying refresh token within grace window returns the same successor token.
     """
     email = "grace_replay@example.com"
     password = "ValidPassword123!"
@@ -89,15 +87,12 @@ async def test_refresh_grace_window_replay_returns_same_successor(
     assert replay_data["access_token"] == r2_data["access_token"]
 
 
-@pytest.mark.asyncio
 async def test_refresh_concurrent_same_token_returns_identical_successor(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §3:
-    'Grace window: presenting a refresh token again within the grace window after it was rotated succeeds and returns a refresh token carrying the same jti as the first successor. No second session is created.'
+    """Spec: docs/specs/auth-b2.md §3.
+    Concurrent refresh requests return identical replacement jti.
     """
-    import jwt
-
     email = "concurrent_refresh@example.com"
     password = "ValidPassword123!"
 
@@ -125,18 +120,13 @@ async def test_refresh_concurrent_same_token_returns_identical_successor(
     assert len(set(jtis)) == 1
 
 
-@pytest.mark.asyncio
 async def test_refresh_reuse_after_grace_window_revokes_all_sessions(
     client: httpx.AsyncClient,
     app_settings: typing.Any,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §3:
-    'Reuse: presenting a rotated refresh token after the grace window is a replay. The response is 401 TOKEN_REUSE_DETECTED and every refresh token of that user becomes invalid; afterwards each of them yields 401 SESSION_REVOKED.'
-    and §6:
-    '401 | TOKEN_REUSE_DETECTED | Replay after the grace window; all sessions of the user are revoked.'
-    and §10:
-    'For grace-window expiry, at most one test may set REFRESH_GRACE_WINDOW_SECONDS=1 and wait a bounded 3 seconds.'
+    """Spec: docs/specs/auth-b2.md §3, §6, §10.
+    Token reuse after grace window returns 401 TOKEN_REUSE_DETECTED and revokes all sessions.
     """
     # Configure bounded 1-second grace window as explicitly allowed by spec §10
     monkeypatch.setattr(app_settings, "REFRESH_GRACE_WINDOW_SECONDS", 1)
@@ -178,12 +168,11 @@ async def test_refresh_reuse_after_grace_window_revokes_all_sessions(
     assert subsequent_res.json()["error"]["code"] == "SESSION_REVOKED"
 
 
-@pytest.mark.asyncio
 async def test_refresh_replay_within_grace_after_successor_revoked_yields_session_revoked(
     client: httpx.AsyncClient,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §3:
-    'Replaying a rotated token within the grace window after the successor was revoked (logout or revoke-all) yields 401 SESSION_REVOKED, not a new token.'
+    """Spec: docs/specs/auth-b2.md §3.
+    Replaying token within grace window after successor revocation returns 401 SESSION_REVOKED.
     """
     email = "grace_after_revoke@example.com"
     password = "ValidPassword123!"
@@ -214,16 +203,13 @@ async def test_refresh_replay_within_grace_after_successor_revoked_yields_sessio
     assert replay_res.json()["error"]["code"] == "SESSION_REVOKED"
 
 
-@pytest.mark.asyncio
 async def test_refresh_token_invalid_cases(
     client: httpx.AsyncClient,
-    make_access_token: typing.Callable[..., str],
-    make_refresh_token: typing.Callable[..., str],
+    make_access_token: Callable[..., str],
+    make_refresh_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §6:
-    '401 | TOKEN_INVALID | Tampered or unparseable token, wrong token type (for example an access token), or a non-UUID sub.'
-    and:
-    '401 responses carry no WWW-Authenticate header because the token travels in the body.'
+    """Spec: docs/specs/auth-b2.md §6.
+    Tampered, unparseable, wrong-type, or non-UUID tokens return 401 TOKEN_INVALID.
     """
     # 1. Unparseable token
     res_bad = await client.post("/api/v1/auth/refresh", json={"refresh_token": "not.a.valid.jwt"})
@@ -253,13 +239,12 @@ async def test_refresh_token_invalid_cases(
     assert res_sub.json()["error"]["code"] == "TOKEN_INVALID"
 
 
-@pytest.mark.asyncio
 async def test_refresh_token_expired(
     client: httpx.AsyncClient,
-    make_refresh_token: typing.Callable[..., str],
+    make_refresh_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §6:
-    '401 | TOKEN_EXPIRED | Correctly signed refresh token past its exp.'
+    """Spec: docs/specs/auth-b2.md §6.
+    Expired refresh token returns 401 TOKEN_EXPIRED.
     """
     expired_token = make_refresh_token(exp_delta=-3600)
     res = await client.post("/api/v1/auth/refresh", json={"refresh_token": expired_token})
@@ -268,13 +253,12 @@ async def test_refresh_token_expired(
     assert res.json()["error"]["code"] == "TOKEN_EXPIRED"
 
 
-@pytest.mark.asyncio
 async def test_refresh_unknown_token_yields_session_revoked(
     client: httpx.AsyncClient,
-    make_refresh_token: typing.Callable[..., str],
+    make_refresh_token: Callable[..., str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §6:
-    '401 | SESSION_REVOKED | Token unknown, logged out, or revoked.'
+    """Spec: docs/specs/auth-b2.md §6.
+    Unknown or untracked refresh token returns 401 SESSION_REVOKED.
     """
     # 1. Register a valid user
     email = "existing_user_unknown_tok@example.com"
@@ -292,13 +276,12 @@ async def test_refresh_unknown_token_yields_session_revoked(
     assert res.json()["error"]["code"] == "SESSION_REVOKED"
 
 
-@pytest.mark.asyncio
 async def test_refresh_user_no_longer_exists_yields_unauthorized(
     client: httpx.AsyncClient,
     db_session: AsyncSession,
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §6:
-    '401 | UNAUTHORIZED | The user no longer exists; the user\'s sessions are revoked.'
+    """Spec: docs/specs/auth-b2.md §6.
+    Refreshing when user no longer exists returns 401 UNAUTHORIZED.
     """
     email = "deleted_refresh_user@example.com"
     password = "ValidPassword123!"
@@ -331,13 +314,12 @@ async def test_refresh_user_no_longer_exists_yields_unauthorized(
         {"refresh_token": "r" * 2049},  # > 2048 chars
     ],
 )
-@pytest.mark.asyncio
 async def test_refresh_validation_errors(
     client: httpx.AsyncClient,
     payload: dict[str, str],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §6:
-    '422 | VALIDATION_ERROR | Missing or oversized token.'
+    """Spec: docs/specs/auth-b2.md §6.
+    Missing or oversized refresh token returns 422 VALIDATION_ERROR.
     """
     res = await client.post("/api/v1/auth/refresh", json=payload)
     assert res.status_code == 422
@@ -348,14 +330,11 @@ async def test_refresh_validation_errors(
     assert body["error"]["field"] == "refresh_token"
 
 
-@pytest.mark.asyncio
 async def test_refresh_per_ip_rate_limit(
-    make_client: typing.Callable[[str], httpx.AsyncClient],
+    make_client: Callable[[str], httpx.AsyncClient],
 ) -> None:
-    """Spec: docs/specs/auth-b2.md §2:
-    'Per-IP limit, refresh: 30 requests per 60 s'
-    and §6:
-    '429 | RATE_LIMIT_EXCEEDED | Per-IP limit; Retry-After present.'
+    """Spec: docs/specs/auth-b2.md §2, §6.
+    Exceeding per-IP refresh rate limit returns 429 with Retry-After header.
     """
     ip1 = "192.0.2.130"
     ip2 = "192.0.2.131"
@@ -388,10 +367,9 @@ async def test_refresh_per_ip_rate_limit(
         assert other.status_code == 401
 
 
-@pytest.mark.asyncio
 async def test_refresh_cors_on_error(client: httpx.AsyncClient) -> None:
-    """Spec: docs/specs/auth-b2.md §9:
-    'With an Origin listed in the CORS settings, error responses also carry Access-Control-Allow-Origin.'
+    """Spec: docs/specs/auth-b2.md §9.
+    Error responses include Access-Control-Allow-Origin for allowed CORS origin.
     """
     res = await client.post(
         "/api/v1/auth/refresh",
